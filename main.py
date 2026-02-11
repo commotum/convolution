@@ -26,6 +26,8 @@ COLOR_FLIP = "#9467BD"
 COLOR_SHIFT = "#FF7F0E"
 COLOR_PRODUCT = "#17BECF"
 COLOR_CUMSUM = "#8C564B"
+COLOR_PRODUCT_POS = "#2E8B57"
+COLOR_PRODUCT_NEG = "#C0392B"
 
 SOURCE_OPTIONS = [
     {"label": "Expression", "value": "expression"},
@@ -382,61 +384,149 @@ def build_intermediate_figure(data: dict[str, Any], n0: int) -> tuple[go.Figure,
     h_flip = sample_on_axis(h_axis, h_values, -m_axis)
     h_shift = sample_on_axis(h_axis, h_values, n0 - m_axis)
     product = x_m * h_shift
-    cumsum = np.cumsum(product)
+    eps = 1e-10
+    overlap_mask = (np.abs(x_m) > eps) & (np.abs(h_shift) > eps)
+    if np.any(overlap_mask):
+        overlap_axis = m_axis[overlap_mask]
+        focus_left = int(overlap_axis[0]) - 1
+        focus_right = int(overlap_axis[-1]) + 1
+    else:
+        focus_left = int(m_axis[0])
+        focus_right = int(m_axis[-1])
+
+    term_mask = np.abs(product) > eps
+    if not np.any(term_mask):
+        term_mask = overlap_mask
+    term_axis = m_axis[term_mask]
+    term_product = product[term_mask]
+    if term_axis.size == 0:
+        term_axis = np.asarray([int(m_axis[0])], dtype=int)
+        term_product = np.asarray([0.0], dtype=float)
+    cumulative_terms = np.cumsum(term_product)
 
     fig = make_subplots(
-        rows=2,
+        rows=3,
         cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.16,
+        shared_xaxes=False,
+        vertical_spacing=0.10,
         subplot_titles=(
-            f"Alignment at n = {n0}: x[m], h[-m], h[n-m]",
-            "Pointwise Product x[m] * h[n-m] and Cumulative Sum",
+            f"Step 1: Align x[m] with shifted h[{n0}-m] (flip shown faintly as h[-m])",
+            "Step 2: Pointwise Contributions x[m]h[n-m] (green +, red -)",
+            "Step 3: Running Sum of Contributions",
         ),
     )
     add_stem(fig, m_axis, x_m, "x[m]", COLOR_X, row=1, col=1)
-    add_stem(fig, m_axis, h_flip, "h[-m]", COLOR_FLIP, row=1, col=1, opacity=0.55)
+    add_stem(fig, m_axis, h_flip, "h[-m]", COLOR_FLIP, row=1, col=1, opacity=0.35)
     add_stem(fig, m_axis, h_shift, f"h[{n0}-m]", COLOR_SHIFT, row=1, col=1)
-    add_stem(fig, m_axis, product, "x[m]h[n-m]", COLOR_PRODUCT, row=2, col=1)
+    fig.add_vrect(
+        x0=focus_left - 0.5,
+        x1=focus_right + 0.5,
+        fillcolor="rgba(255, 193, 7, 0.10)",
+        line_width=0,
+        row=1,
+        col=1,
+    )
+
+    positive_terms = np.where(term_product > 0.0, term_product, 0.0)
+    negative_terms = np.where(term_product < 0.0, term_product, 0.0)
     fig.add_trace(
-        go.Scatter(
-            x=m_axis,
-            y=cumsum,
-            mode="lines+markers",
-            line={"color": COLOR_CUMSUM, "width": 2},
-            marker={"size": 5},
-            name="partial sum",
+        go.Bar(
+            x=term_axis,
+            y=positive_terms,
+            name="positive terms",
+            marker_color=COLOR_PRODUCT_POS,
+            opacity=0.95,
+            hovertemplate="m=%{x}<br>x[m]h[n-m]=%{y:.4g}<extra></extra>",
         ),
         row=2,
         col=1,
     )
-    fig.add_hline(y=0.0, row=1, col=1, line={"color": "#777", "width": 1})
-    fig.add_hline(y=0.0, row=2, col=1, line={"color": "#777", "width": 1})
+    fig.add_trace(
+        go.Bar(
+            x=term_axis,
+            y=negative_terms,
+            name="negative terms",
+            marker_color=COLOR_PRODUCT_NEG,
+            opacity=0.95,
+            hovertemplate="m=%{x}<br>x[m]h[n-m]=%{y:.4g}<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=term_axis,
+            y=term_product,
+            mode="markers",
+            marker={"color": COLOR_PRODUCT, "size": 6},
+            name="term value",
+            hovertemplate="m=%{x}<br>x[m]h[n-m]=%{y:.4g}<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=term_axis,
+            y=cumulative_terms,
+            mode="lines+markers",
+            line={"color": COLOR_CUMSUM, "width": 3, "shape": "hv"},
+            marker={"size": 6},
+            name="running sum",
+            hovertemplate="m=%{x}<br>sum=%{y:.6g}<extra></extra>",
+        ),
+        row=3,
+        col=1,
+    )
 
     y_n0 = float(sample_on_axis(y_axis, y_values, np.asarray([n0], dtype=int))[0])
+    fig.add_hline(y=0.0, row=1, col=1, line={"color": "#777", "width": 1})
+    fig.add_hline(y=0.0, row=2, col=1, line={"color": "#777", "width": 1})
+    fig.add_hline(y=0.0, row=3, col=1, line={"color": "#777", "width": 1})
+    fig.add_hline(
+        y=y_n0,
+        row=3,
+        col=1,
+        line={"color": "#5D6D7E", "dash": "dash", "width": 2},
+        annotation_text=f"final y[{n0}] = {y_n0:.6g}",
+        annotation_position="top left",
+    )
     fig.add_annotation(
         text=f"y[{n0}] = Σ x[m]h[{n0}-m] = {np.sum(product):.6g}",
         xref="paper",
         yref="paper",
         x=0.99,
-        y=0.02,
+        y=0.01,
         xanchor="right",
         yanchor="bottom",
         showarrow=False,
         font={"size": 13},
-        bgcolor="rgba(255,255,255,0.75)",
+        bgcolor="rgba(255,255,255,0.80)",
     )
     fig.update_layout(
         template="plotly_white",
-        height=600,
-        margin={"l": 45, "r": 20, "t": 65, "b": 50},
+        height=760,
+        margin={"l": 45, "r": 20, "t": 70, "b": 55},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
+        hovermode="x",
+        barmode="overlay",
     )
-    fig.update_xaxes(title_text="m", dtick=1, row=2, col=1)
+    fig.update_xaxes(title_text="m", dtick=1, row=1, col=1)
+    fig.update_xaxes(title_text="m (active overlap)", dtick=1, range=[focus_left, focus_right], row=2, col=1)
+    fig.update_xaxes(title_text="m (active overlap)", dtick=1, range=[focus_left, focus_right], row=3, col=1)
     fig.update_yaxes(title_text="Amplitude", row=1, col=1)
-    fig.update_yaxes(title_text="Amplitude", row=2, col=1)
+    fig.update_yaxes(title_text="Term Value", row=2, col=1)
+    fig.update_yaxes(title_text="Running Sum", row=3, col=1)
 
-    equation = f"y[{n0}] = Σ x[m]h[{n0}-m] = {y_n0:.6g}"
+    displayed_count = min(8, len(term_product))
+    sum_terms = [f"{term_product[idx]:+.3g}" for idx in range(displayed_count)]
+    terms_preview = " ".join(sum_terms)
+    if len(term_product) > displayed_count:
+        terms_preview = f"{terms_preview} + ..."
+    if not terms_preview:
+        terms_preview = "0"
+    equation = f"y[{n0}] = {terms_preview} = {y_n0:.6g}"
     return fig, equation
 
 
